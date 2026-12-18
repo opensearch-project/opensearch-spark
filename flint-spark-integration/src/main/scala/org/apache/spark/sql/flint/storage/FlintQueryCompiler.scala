@@ -79,11 +79,6 @@ case class FlintQueryCompiler(schema: StructType) {
       case _ => f(value, dataType)
     }
 
-  /**
-   * Predicate is defined in SPARK filters.scala. Todo.
-   *   1. currently, we map spark contains to OpenSearch match query. Can we leverage more full
-   *      text queries for text field. 2. configuration of expensive query.
-   */
   def visitPredicate(p: Predicate): Option[String] = p.name() match {
     case "IS_NULL" =>
       compileOpt(p.children()(0)).map { field =>
@@ -158,17 +153,12 @@ case class FlintQueryCompiler(schema: StructType) {
         value <- compileOpt(p.children()(1))
       } yield s"""{"prefix":{"$field":{"value":$value}}}"""
     case "CONTAINS" =>
+      // Spark checks substrings, which an OpenSearch match query on analyzed text can miss.
       for {
         field <- compileOpt(p.children()(0))
-        quoteValue <- compileOpt(p.children()(1))
-        unQuoteValue <- compileOpt(p.children()(1), false)
-      } yield {
-        if (isTextField(field)) {
-          s"""{"match":{"$field":{"query":$quoteValue}}}"""
-        } else {
-          s"""{"wildcard":{"$field":{"value":"*$unQuoteValue*"}}}"""
-        }
-      }
+        if !isTextField(field)
+        value <- compileOpt(p.children()(1), false)
+      } yield s"""{"wildcard":{"$field":{"value":"*$value*"}}}"""
     case "ENDS_WITH" =>
       for {
         field <- compileOpt(p.children()(0))

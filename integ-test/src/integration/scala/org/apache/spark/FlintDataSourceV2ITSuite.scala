@@ -102,12 +102,10 @@ class FlintDataSourceV2ITSuite
       checkPushedInfo(df1, "PushedPredicates: [aInt IS NOT NULL, aInt > 1]")
       checkAnswer(df1, Row(2, "b", "i am second"))
 
-      val df2 = df.filter($"aText".contains("second"))
-      checkFiltersRemoved(df2)
-      checkPushedInfo(
-        df2,
-        "PushedPredicates: [aText IS NOT NULL, aText LIKE '%second%' ESCAPE '\\']")
+      val df2 = df.filter($"aText".contains("econ"))
       checkAnswer(df2, Row(2, "b", "i am second"))
+      checkFiltersRemoved(df2, removed = false)
+      checkPushedInfo(df2, "PushedPredicates: [aText IS NOT NULL]")
 
       val df3 =
         df.filter($"aInt" === 1 || $"aString" === "b").sort(asc("aInt"))
@@ -115,12 +113,20 @@ class FlintDataSourceV2ITSuite
       checkPushedInfo(df3, "PushedPredicates: [(aInt = 1) OR (aString = 'b')]")
       checkAnswer(df3, Seq(Row(1, "a", "i am first"), Row(2, "b", "i am second")))
 
-      val df4 = df.filter($"aInt" > 1 && $"aText".contains("second"))
-      checkFiltersRemoved(df4)
-      checkPushedInfo(
-        df4,
-        "PushedPredicates: [aInt IS NOT NULL, aText IS NOT NULL, aInt > 1, aText LIKE '%second%' ESCAPE '\\']")
+      val df4 = df.filter($"aInt" > 1 && $"aText".contains("econ"))
       checkAnswer(df4, Row(2, "b", "i am second"))
+      checkFiltersRemoved(df4, removed = false)
+      checkPushedInfo(df4, "PushedPredicates: [aInt IS NOT NULL, aText IS NOT NULL, aInt > 1]")
+
+      val df5 = df.filter($"aInt" === 1 || $"aText".contains("econ"))
+      checkAnswer(df5, Seq(Row(1, "a", "i am first"), Row(2, "b", "i am second")))
+      checkFiltersRemoved(df5, removed = false)
+      checkPushedInfo(df5, "PushedPredicates: []")
+
+      val df6 = df.filter(!$"aText".contains("econ"))
+      checkAnswer(df6, Row(1, "a", "i am first"))
+      checkFiltersRemoved(df6, removed = false)
+      checkPushedInfo(df6, "PushedPredicates: [aText IS NOT NULL]")
     }
   }
 
