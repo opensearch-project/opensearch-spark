@@ -117,10 +117,9 @@ class FlintQueryCompilerSuite extends FlintSuite {
     assertResult("""{"wildcard":{"aString":{"value":"*s*"}}}""")(query)
   }
 
-  test("compile CONTAINS(aText, s) should use match query") {
-    val query =
-      FlintQueryCompiler(schema()).compile(StringContains("aText", "s").toV2)
-    assertResult("""{"match":{"aText":{"query":"s"}}}""")(query)
+  test("keep CONTAINS on analyzed text in Spark") {
+    val query = FlintQueryCompiler(schema()).compileOpt(StringContains("aText", "econ").toV2)
+    assert(query.isEmpty)
   }
 
   test("compile ENDS_WITH(aString, s) should successfully") {
