@@ -12,7 +12,7 @@ import org.apache.spark.sql.catalyst.util.{DateTimeUtils, TimestampFormatter}
 import org.apache.spark.sql.connector.catalog.CatalogV2Implicits.parseColumnPath
 import org.apache.spark.sql.connector.expressions.{Expression, FieldReference, LiteralValue}
 import org.apache.spark.sql.connector.expressions.filter.{And, Predicate}
-import org.apache.spark.sql.flint.datatype.FlintDataType.STRICT_DATE_OPTIONAL_TIME_FORMATTER_WITH_NANOS
+import org.apache.spark.sql.flint.datatype.FlintDataType.{METADATA_ALIAS_PATH_NAME, STRICT_DATE_OPTIONAL_TIME_FORMATTER_WITH_NANOS}
 import org.apache.spark.sql.flint.datatype.FlintMetadataExtensions.MetadataExtension
 import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.types._
@@ -20,7 +20,9 @@ import org.apache.spark.sql.types._
 /**
  * Todo. find the right package.
  */
-case class FlintQueryCompiler(schema: StructType) {
+case class FlintQueryCompiler(
+    schema: StructType,
+    indexSchemas: Seq[Option[StructType]] = Seq.empty) {
 
   /**
    * Using AND to concat predicates. Todo. If spark spark.sql.ansi.enabled = true, more expression
@@ -86,11 +88,11 @@ case class FlintQueryCompiler(schema: StructType) {
    */
   def visitPredicate(p: Predicate): Option[String] = p.name() match {
     case "IS_NULL" =>
-      compileOpt(p.children()(0)).map { field =>
+      compileIndexedField(p.children()(0), allowAnalyzedText = true).map { field =>
         s"""{"bool":{"must_not":{"exists":{"field":"$field"}}}}"""
       }
     case "IS_NOT_NULL" =>
-      compileOpt(p.children()(0)).map { field =>
+      compileIndexedField(p.children()(0), allowAnalyzedText = true).map { field =>
         s"""{"exists":{"field":"$field"}}"""
       }
     case "AND" =>
@@ -109,42 +111,35 @@ case class FlintQueryCompiler(schema: StructType) {
       }
     case "=" =>
       for {
-        field <- compileOpt(p.children()(0))
-        value <- compileOpt(p.children()(1))
-        result <-
-          if (isTextField(field)) {
-            getKeywordSubfield(field) match {
-              case Some(keywordField) =>
-                Some(s"""{"term":{"$keywordField":{"value":$value}}}""")
-              case None => None // Return None for unsupported text fields
-            }
-          } else {
-            Some(s"""{"term":{"$field":{"value":$value}}}""")
-          }
-      } yield result
+        field <- compileIndexedField(p.children()(0))
+        value <- p.children()(1) match {
+          case LiteralValue(_, StringType) => None
+          case literal => compileOpt(literal)
+        }
+      } yield s"""{"term":{"$field":{"value":$value}}}"""
     case ">" =>
       for {
-        field <- compileOpt(p.children()(0))
+        field <- compileIndexedField(p.children()(0))
         value <- compileOpt(p.children()(1))
       } yield s"""{"range":{"$field":{"gt":$value}}}"""
     case ">=" =>
       for {
-        field <- compileOpt(p.children()(0))
+        field <- compileIndexedField(p.children()(0))
         value <- compileOpt(p.children()(1))
       } yield s"""{"range":{"$field":{"gte":$value}}}"""
     case "<" =>
       for {
-        field <- compileOpt(p.children()(0))
+        field <- compileIndexedField(p.children()(0))
         value <- compileOpt(p.children()(1))
       } yield s"""{"range":{"$field":{"lt":$value}}}"""
     case "<=" =>
       for {
-        field <- compileOpt(p.children()(0))
+        field <- compileIndexedField(p.children()(0))
         value <- compileOpt(p.children()(1))
       } yield s"""{"range":{"$field":{"lte":$value}}}"""
     case "IN" =>
       for {
-        field <- compileOpt(p.children()(0))
+        field <- compileIndexedField(p.children()(0))
         valuesList = p.children().tail.flatMap(expr => compileOpt(expr))
         // Only proceed if we have values
         if valuesList.nonEmpty
@@ -154,12 +149,12 @@ case class FlintQueryCompiler(schema: StructType) {
       }
     case "STARTS_WITH" =>
       for {
-        field <- compileOpt(p.children()(0))
+        field <- compileIndexedField(p.children()(0))
         value <- compileOpt(p.children()(1))
       } yield s"""{"prefix":{"$field":{"value":$value}}}"""
     case "CONTAINS" =>
       for {
-        field <- compileOpt(p.children()(0))
+        field <- compileIndexedField(p.children()(0), allowAnalyzedText = true)
         quoteValue <- compileOpt(p.children()(1))
         unQuoteValue <- compileOpt(p.children()(1), false)
       } yield {
@@ -171,7 +166,7 @@ case class FlintQueryCompiler(schema: StructType) {
       }
     case "ENDS_WITH" =>
       for {
-        field <- compileOpt(p.children()(0))
+        field <- compileIndexedField(p.children()(0))
         value <- compileOpt(p.children()(1), false)
       } yield s"""{"wildcard":{"$field":{"value":"*$value"}}}"""
     case "BLOOM_FILTER_MIGHT_CONTAIN" =>
@@ -217,13 +212,25 @@ case class FlintQueryCompiler(schema: StructType) {
     }
   }
 
-  /**
-   * Get keyword subfield name if available for text fields
-   */
-  protected def getKeywordSubfield(attribute: String): Option[String] = {
-    schema.apply(attribute) match {
-      case StructField(_, StringType, _, metadata) => metadata.keywordSubfield
-      case _ => None
-    }
+  // The current mapping does not establish whether earlier writes omitted keyword values.
+  private def compileIndexedField(
+      expression: Expression,
+      allowAnalyzedText: Boolean = false): Option[String] = expression match {
+    case field: FieldReference =>
+      val path = field.fieldNames().toSeq
+      def eligible(indexSchema: StructType): Boolean =
+        indexSchema.findNestedField(path).exists { case (_, field) =>
+          val indexedValuesAreEligible = field.dataType match {
+            case StringType => allowAnalyzedText && field.metadata.isTextField
+            // An object can be non-null in the source even when none of its children are indexed.
+            case _: StructType | _: ArrayType | _: MapType => false
+            case _ => true
+          }
+          indexedValuesAreEligible && !field.metadata.contains(METADATA_ALIAS_PATH_NAME)
+        }
+
+      if (eligible(schema) && indexSchemas.forall(_.exists(eligible))) Some(field.toString())
+      else None
+    case _ => None
   }
 }
