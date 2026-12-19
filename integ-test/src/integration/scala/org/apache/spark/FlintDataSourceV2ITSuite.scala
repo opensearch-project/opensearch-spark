@@ -124,6 +124,36 @@ class FlintDataSourceV2ITSuite
     }
   }
 
+  test("scan with equality on a text field with keyword ignore_above") {
+    val indexName = "text-keyword-ignore-above"
+    val mappings =
+      """{
+        |  "properties": {
+        |    "city": {
+        |      "type": "text",
+        |      "fields": {
+        |        "raw": { "type": "keyword", "ignore_above": 3 }
+        |      }
+        |    }
+        |  }
+        |}""".stripMargin
+    withIndexName(indexName) {
+      val docs = Seq("""{"city":"Berlin"}""", """{"city":"BER"}""")
+      index(indexName, oneNodeSetting, mappings, docs)
+      val df = spark.read.format("flint").options(openSearchOptions).load(indexName)
+
+      val aboveLimit = df.filter($"city" === "Berlin")
+      checkAnswer(aboveLimit, Row("Berlin"))
+      checkFiltersRemoved(aboveLimit, removed = false)
+      checkPushedInfo(aboveLimit, "PushedPredicates: [city IS NOT NULL]")
+
+      val atLimit = df.filter($"city" === "BER")
+      checkAnswer(atLimit, Row("BER"))
+      checkFiltersRemoved(atLimit)
+      checkPushedInfo(atLimit, "PushedPredicates: [city IS NOT NULL, city = 'BER']")
+    }
+  }
+
   test("write dataframe to flint") {
     val indexName = "t0004"
     val mappings =

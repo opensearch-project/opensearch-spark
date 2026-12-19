@@ -10,7 +10,7 @@ import scala.io.Source
 import org.apache.spark.FlintSuite
 import org.apache.spark.sql.connector.expressions.{FieldReference, GeneralScalarExpression, LiteralValue}
 import org.apache.spark.sql.connector.expressions.filter.Predicate
-import org.apache.spark.sql.flint.datatype.FlintMetadataExtensions
+import org.apache.spark.sql.flint.datatype.{FlintDataType, FlintMetadataExtensions}
 import org.apache.spark.sql.flint.datatype.FlintMetadataExtensions.MetadataBuilderExtension
 import org.apache.spark.sql.sources._
 import org.apache.spark.sql.types._
@@ -181,6 +181,37 @@ class FlintQueryCompilerSuite extends FlintSuite {
             .build())))
     val query = FlintQueryCompiler(schema).compile(EqualTo("city", "Seattle").toV2)
     assertResult("""{"term":{"city.raw":{"value":"Seattle"}}}""")(query)
+  }
+
+  private val boundedKeywordMapping =
+    """{"properties":{"city":{"type":"text","fields":{"raw":{"type":"keyword","ignore_above":3}}}}}"""
+
+  test("decline text equality above the keyword subfield ignore_above limit") {
+    val compiler = FlintQueryCompiler(FlintDataType.deserialize(boundedKeywordMapping))
+    val supplementaryCharacters = new String(Character.toChars(0x1f600)) * 2
+
+    assert(compiler.compileOpt(EqualTo("city", "Berlin").toV2).isEmpty)
+    assert(compiler.compileOpt(Not(EqualTo("city", "Berlin")).toV2).isEmpty)
+    assert(compiler.compileOpt(EqualTo("city", supplementaryCharacters).toV2).isEmpty)
+  }
+
+  test("push text equality at the keyword subfield ignore_above limit") {
+    val compiler = FlintQueryCompiler(FlintDataType.deserialize(boundedKeywordMapping))
+    val atLimit = 0x00e9.toChar.toString * 3
+
+    assertResult(s"""{"term":{"city.raw":{"value":"$atLimit"}}}""")(
+      compiler.compile(EqualTo("city", atLimit).toV2))
+  }
+
+  test("apply the keyword subfield limit to text inside an object") {
+    val schema = FlintDataType.deserialize("""{"properties":{"address":{"properties":{
+        |  "city":{"type":"text","fields":{"raw":{"type":"keyword","ignore_above":3}}}
+        |}}}}""".stripMargin)
+    val compiler = FlintQueryCompiler(schema)
+
+    assert(compiler.compileOpt(EqualTo("address.city", "Berlin").toV2).isEmpty)
+    assertResult("""{"term":{"address.city.raw":{"value":"BER"}}}""")(
+      compiler.compile(EqualTo("address.city", "BER").toV2))
   }
 
   test("compile text field without keyword subfield should return empty") {

@@ -14,6 +14,7 @@ object FlintMetadataExtensions {
   // OpenSearch Mappings. https://opensearch.org/docs/latest/field-types/
   val OS_TYPE_KEY = "osType"
   val FIELDS_NAMES_KEY = "fields"
+  private val KEYWORD_IGNORE_ABOVE_KEY = "keywordIgnoreAbove"
 
   // OpenSearch field types. https://opensearch.org/docs/latest/field-types/supported-field-types/index/
   val TEXT_TYPE = "text"
@@ -52,6 +53,14 @@ object FlintMetadataExtensions {
         None
       }
     }
+
+    private[flint] def keywordIgnoreAbove(field: String): Option[Long] =
+      if (metadata.contains(KEYWORD_IGNORE_ABOVE_KEY)) {
+        val limits = metadata.getMetadata(KEYWORD_IGNORE_ABOVE_KEY)
+        if (limits.contains(field)) Some(limits.getLong(field)) else None
+      } else {
+        None
+      }
 
     def isHalfFloatField: Boolean =
       metadata.contains(OS_TYPE_KEY) && metadata.getString(OS_TYPE_KEY) == HALF_FLOAT_TYPE
@@ -94,6 +103,13 @@ object FlintMetadataExtensions {
       builder.putMetadata(FIELDS_NAMES_KEY, nestedBuilder.build())
       builder
     }
+
+    private[flint] def withKeywordIgnoreAbove(limits: Seq[(String, Long)]): Unit =
+      if (limits.nonEmpty) {
+        val nestedBuilder = new MetadataBuilder()
+        limits.foreach { case (field, limit) => nestedBuilder.putLong(field, limit) }
+        builder.putMetadata(KEYWORD_IGNORE_ABOVE_KEY, nestedBuilder.build())
+      }
 
     /**
      * Marks the field as a half_float field in OpenSearch metadata.

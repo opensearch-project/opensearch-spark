@@ -6,7 +6,7 @@
 package org.apache.spark.sql.flint.datatype
 
 import org.json4s.{Formats, JField, JValue, NoTypeHints}
-import org.json4s.JsonAST.{JNothing, JObject, JString}
+import org.json4s.JsonAST.{JInt, JNothing, JObject, JString}
 import org.json4s.JsonAST.JBool.True
 import org.json4s.jackson.JsonMethods
 import org.json4s.native.Serialization
@@ -14,7 +14,7 @@ import org.opensearch.flint.spark.udt.GeoPointUDT
 import org.opensearch.flint.spark.udt.IPAddressUDT
 
 import org.apache.spark.sql.catalyst.util.DateFormatter
-import org.apache.spark.sql.flint.datatype.FlintMetadataExtensions.{MetadataBuilderExtension, MetadataExtension, OS_TYPE_KEY}
+import org.apache.spark.sql.flint.datatype.FlintMetadataExtensions.{KEYWORD_TYPE, MetadataBuilderExtension, MetadataExtension, OS_TYPE_KEY}
 import org.apache.spark.sql.types._
 
 /**
@@ -110,6 +110,14 @@ object FlintDataType {
             metadataBuilder.withMultiFields(fields.obj.map { case (name, props) =>
               (s"$fieldName.$name", (props \ "type").extract[String])
             }.toMap)
+            val keywordLimits = fields.obj.flatMap { case (name, props) =>
+              (props \ "type", props \ "ignore_above") match {
+                case (JString(KEYWORD_TYPE), JInt(limit)) =>
+                  Some(s"$fieldName.$name" -> limit.longValue)
+                case _ => None
+              }
+            }
+            metadataBuilder.withKeywordIgnoreAbove(keywordLimits)
             StringType
           case _ => StringType
         }

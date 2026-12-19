@@ -16,6 +16,7 @@ import org.apache.spark.sql.flint.datatype.FlintDataType.STRICT_DATE_OPTIONAL_TI
 import org.apache.spark.sql.flint.datatype.FlintMetadataExtensions.MetadataExtension
 import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.types._
+import org.apache.spark.unsafe.types.UTF8String
 
 /**
  * Todo. find the right package.
@@ -110,18 +111,10 @@ case class FlintQueryCompiler(schema: StructType) {
     case "=" =>
       for {
         field <- compileOpt(p.children()(0))
-        value <- compileOpt(p.children()(1))
-        result <-
-          if (isTextField(field)) {
-            getKeywordSubfield(field) match {
-              case Some(keywordField) =>
-                Some(s"""{"term":{"$keywordField":{"value":$value}}}""")
-              case None => None // Return None for unsupported text fields
-            }
-          } else {
-            Some(s"""{"term":{"$field":{"value":$value}}}""")
-          }
-      } yield result
+        literal = p.children()(1)
+        termField <- if (isTextField(field)) getKeywordSubfield(field, literal) else Some(field)
+        value <- compileOpt(literal)
+      } yield s"""{"term":{"$termField":{"value":$value}}}"""
     case ">" =>
       for {
         field <- compileOpt(p.children()(0))
@@ -218,11 +211,22 @@ case class FlintQueryCompiler(schema: StructType) {
   }
 
   /**
-   * Get keyword subfield name if available for text fields
+   * Choose the keyword subfield only if its configured limit permits indexing the literal.
    */
-  protected def getKeywordSubfield(attribute: String): Option[String] = {
-    schema.apply(attribute) match {
-      case StructField(_, StringType, _, metadata) => metadata.keywordSubfield
+  private def getKeywordSubfield(attribute: String, literal: Expression): Option[String] = {
+    schema.findNestedField(parseColumnPath(attribute)) match {
+      case Some((parents, StructField(_, StringType, _, metadata))) =>
+        metadata.keywordSubfield
+          .filter { field =>
+            metadata.keywordIgnoreAbove(field).forall { limit =>
+              literal match {
+                // OpenSearch counts UTF-16 code units before indexing a keyword.
+                case LiteralValue(value: UTF8String, StringType) => value.toString.length <= limit
+                case _ => false
+              }
+            }
+          }
+          .map(field => (parents :+ field).mkString("."))
       case _ => None
     }
   }
